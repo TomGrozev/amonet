@@ -377,15 +377,32 @@ class Read32StatusTest(unittest.TestCase):
     ADDRESS = 0x10007050
     WORD = 0x12345678
 
-    def _replies(self, status):
+    def _replies(self, status, arg=b"\x00\x00"):
         return [
             b"\xd1",
             struct.pack(">I", self.ADDRESS),
             struct.pack(">I", 1),
-            b"\x00\x00",
+            arg,
             struct.pack(">I", self.WORD),
             status,
         ]
+
+    def test_accepted_0003_arg_check_returns_the_word(self):
+        # The Echo Plus 2 BROM answers the warm-up read with 0x0003 in the
+        # arg check too (on-device trace: R 0003 / 00000000 / 0003).
+        channel = ScriptedChannel(self._replies(b"\x00\x03", arg=b"\x00\x03"))
+        device = Device(channel=channel)
+        self.assertEqual(
+            device.read32(self.ADDRESS, status=(b"\x00\x00", b"\x00\x03")),
+            self.WORD,
+        )
+        self.assertEqual(channel.replies, [])
+
+    def test_nonzero_arg_check_is_rejected_by_default(self):
+        device = Device(channel=ScriptedChannel(
+            self._replies(b"\x00\x00", arg=b"\x00\x03")))
+        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x03'"):
+            device.read32(self.ADDRESS)
 
     def test_nonzero_status_is_rejected(self):
         device = Device(channel=ScriptedChannel(self._replies(b"\x00\x03")))
@@ -416,7 +433,16 @@ class Read32StatusTest(unittest.TestCase):
         device._da_prime()
         self.assertEqual(channel.replies, [])
 
-    def _prime_replies(self, status):
+    def test_da_prime_consumes_the_device_0003_frame(self):
+        # Byte for byte what the device sent. Nothing may stay queued, or
+        # the next 0xda frame reads 0x00 as its echo.
+        channel = ScriptedChannel(
+            self._prime_replies(b"\x00\x03", arg=b"\x00\x03"))
+        device = Device(channel=channel)
+        device._da_prime()
+        self.assertEqual(channel.replies, [])
+
+    def _prime_replies(self, status, arg=b"\x00\x00"):
         return [
             b"\xda",
             struct.pack(">I", 0),
@@ -428,7 +454,7 @@ class Read32StatusTest(unittest.TestCase):
             b"\xd1",
             struct.pack(">I", self.ADDRESS),
             struct.pack(">I", 1),
-            b"\x00\x00",
+            arg,
             struct.pack(">I", self.WORD),
             status,
         ]

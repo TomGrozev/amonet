@@ -581,7 +581,17 @@ class Device:
         self.dev.write(struct.pack('>I', size))
         self.check_int(self.dev.read(4), size) # echo size
 
-        self.check(self.dev.read(2), b'\x00\x00') # arg check
+        # Arg check. The Echo Plus 2 BROM answers the DA warm-up read of
+        # 0x10007050 with 0x0003 here as well as in the final status (byte
+        # trace of an on-device run: R 0003 / 00000000 / 0003). Refusing it
+        # here left the word and the status unread, so the next 0xda frame
+        # read 0x00 as its echo. Every other caller still demands 0x0000.
+        reply = self.dev.read(2)
+        if reply not in status:
+            raise RuntimeError(
+                "ERROR: Serial protocol mismatch: got {!r} expected one of "
+                "{!r}".format(reply, tuple(status))
+            )
 
         for _ in range(size):
             data = struct.unpack('>I', self.dev.read(4))[0]
