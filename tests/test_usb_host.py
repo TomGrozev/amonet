@@ -372,12 +372,19 @@ class HandshakeRecoveryTest(unittest.TestCase):
         wait.assert_not_called()
 
 
+class TimeoutChannel(ScriptedChannel):
+    """Return only the scripted bytes, like a pyserial read timeout."""
+
+    def read(self, size=1):
+        return self.replies.pop(0)
+
+
 class Read32StatusTest(unittest.TestCase):
 
     ADDRESS = 0x10007050
     WORD = 0x12345678
 
-    def _replies(self, status, arg=b"\x00\x00"):
+    def _replies(self, status=b"\x00\x00", arg=b"\x00\x00"):
         return [
             b"\xd1",
             struct.pack(">I", self.ADDRESS),
@@ -398,37 +405,42 @@ class Read32StatusTest(unittest.TestCase):
         )
         self.assertEqual(channel.replies, [])
 
-    def test_nonzero_arg_check_is_rejected_by_default(self):
-        device = Device(channel=ScriptedChannel(
-            self._replies(b"\x00\x00", arg=b"\x00\x03")))
-        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x03'"):
-            device.read32(self.ADDRESS)
-
-    def test_nonzero_status_is_rejected(self):
-        device = Device(channel=ScriptedChannel(self._replies(b"\x00\x03")))
-        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x03'"):
-            device.read32(self.ADDRESS)
-
     def test_zero_status_returns_the_word(self):
-        device = Device(channel=ScriptedChannel(self._replies(b"\x00\x00")))
+        device = Device(channel=ScriptedChannel(self._replies()))
         self.assertEqual(device.read32(self.ADDRESS), self.WORD)
 
-    def test_accepted_0003_returns_the_word(self):
-        channel = ScriptedChannel(self._replies(b"\x00\x03"))
+    def test_nonzero_arg_check_is_rejected_and_drains(self):
+        # A rejected frame must still be consumed, or the next 0xda frame
+        # reads the word as its echo.
+        channel = ScriptedChannel(self._replies(arg=b"\x00\x03"))
         device = Device(channel=channel)
-        self.assertEqual(
-            device.read32(self.ADDRESS, status=(b"\x00\x00", b"\x00\x03")),
-            self.WORD,
-        )
+        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x03'"):
+            device.read32(self.ADDRESS)
         self.assertEqual(channel.replies, [])
 
-    def test_other_status_is_rejected_when_0003_is_accepted(self):
-        device = Device(channel=ScriptedChannel(self._replies(b"\x00\x01")))
-        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x01'"):
-            device.read32(self.ADDRESS, status=(b"\x00\x00", b"\x00\x03"))
+    def test_nonzero_status_is_rejected_and_drains(self):
+        channel = ScriptedChannel(self._replies(status=b"\x00\x03"))
+        device = Device(channel=channel)
+        with self.assertRaisesRegex(RuntimeError, "got b'\\\\x00\\\\x03'"):
+            device.read32(self.ADDRESS)
+        self.assertEqual(channel.replies, [])
 
-    def test_da_prime_consumes_the_full_0003_frame(self):
-        channel = ScriptedChannel(self._prime_replies(b"\x00\x03"))
+    def test_timed_out_data_read_raises_short_read32(self):
+        channel = TimeoutChannel([
+            b"\xd1",
+            struct.pack(">I", self.ADDRESS),
+            struct.pack(">I", 1),
+            b"\x00\x00",
+            b"",
+            b"",
+        ])
+        device = Device(channel=channel)
+        with self.assertRaisesRegex(RuntimeError, "short read32"):
+            device.read32(self.ADDRESS)
+        self.assertEqual(channel.replies, [])
+
+    def test_da_prime_consumes_the_0003_arg_check_frame(self):
+        channel = ScriptedChannel(self._prime_replies(arg=b"\x00\x03"))
         device = Device(channel=channel)
         device._da_prime()
         self.assertEqual(channel.replies, [])
@@ -442,7 +454,7 @@ class Read32StatusTest(unittest.TestCase):
         device._da_prime()
         self.assertEqual(channel.replies, [])
 
-    def _prime_replies(self, status, arg=b"\x00\x00"):
+    def _prime_replies(self, status=b"\x00\x00", arg=b"\x00\x00"):
         return [
             b"\xda",
             struct.pack(">I", 0),

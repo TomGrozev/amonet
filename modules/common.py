@@ -460,6 +460,11 @@ class Device:
             raise RuntimeError("ERROR: Serial protocol mismatch: got {!r} expected {!r}".format(test, gold))
 
     def check_int(self, test, gold):
+        if len(test) != 4:
+            raise RuntimeError(
+                "ERROR: Serial protocol mismatch: got {!r} expected a 4-byte "
+                "word".format(test)
+            )
         test = struct.unpack('>I', test)[0]
         self.check(test, gold)
 
@@ -563,46 +568,46 @@ class Device:
         self.dev.write(command)
         self.dev.flushInput()
 
+    @staticmethod
+    def _check_status(got, accepted):
+        if got not in accepted:
+            raise RuntimeError(
+                "ERROR: Serial protocol mismatch: got {!r} expected one of "
+                "{!r}".format(got, tuple(accepted))
+            )
+
     def read32(self, addr, size=1, status=(b"\x00\x00",)):
-        """Read words from ``addr``, accepting a status in ``status``.
+        """Read ``size`` words from ``addr``, accepting a status in ``status``.
 
-        The default keeps the strict zero status for every caller. The DA
-        warm-up also accepts the donor BROM's 0x0003, which returns the word
-        rather than failing; any other status still raises.
+        The whole reply is read before any field is checked. A rejected
+        reply must not leave bytes queued, or the next frame reads them as
+        its echo. The default keeps the strict zero arg check and status for
+        every caller. The Echo Plus 2 BROM answers the DA warm-up read of
+        0x10007050 with 0x0003 in both (byte trace of an on-device run:
+        R 0003 / 00000000 / 0003) and still returns the word.
         """
-        result = []
-
         self.dev.write(b'\xd1')
-        self.check(self.dev.read(1), b'\xd1') # echo cmd
-
+        echo = self.dev.read(1) # echo cmd
         self.dev.write(struct.pack('>I', addr))
-        self.check_int(self.dev.read(4), addr) # echo addr
-
+        addr_echo = self.dev.read(4) # echo addr
         self.dev.write(struct.pack('>I', size))
-        self.check_int(self.dev.read(4), size) # echo size
-
-        # Arg check. The Echo Plus 2 BROM answers the DA warm-up read of
-        # 0x10007050 with 0x0003 here as well as in the final status (byte
-        # trace of an on-device run: R 0003 / 00000000 / 0003). Refusing it
-        # here left the word and the status unread, so the next 0xda frame
-        # read 0x00 as its echo. Every other caller still demands 0x0000.
-        reply = self.dev.read(2)
-        if reply not in status:
-            raise RuntimeError(
-                "ERROR: Serial protocol mismatch: got {!r} expected one of "
-                "{!r}".format(reply, tuple(status))
-            )
-
-        for _ in range(size):
-            data = struct.unpack('>I', self.dev.read(4))[0]
-            result.append(data)
-
+        size_echo = self.dev.read(4) # echo size
+        arg = self.dev.read(2)
+        data = self.dev.read(4 * size)
         reply = self.dev.read(2) # status
-        if reply not in status:
+
+        self.check(echo, b'\xd1')
+        self.check_int(addr_echo, addr)
+        self.check_int(size_echo, size)
+        self._check_status(arg, status)
+        if len(data) != 4 * size:
             raise RuntimeError(
-                "ERROR: Serial protocol mismatch: got {!r} expected one of "
-                "{!r}".format(reply, tuple(status))
+                "short read32: got {} of {} bytes".format(len(data), 4 * size)
             )
+        self._check_status(reply, status)
+
+        result = [struct.unpack('>I', data[4 * i:4 * i + 4])[0]
+                  for i in range(size)]
 
         # support scalar
         if len(result) == 1:
@@ -715,41 +720,53 @@ class Device:
         return address - 0x40
 
     def cmd_da(self, direction, offset, length, data=None, check_status=True):
-        """Issue one BROM DA frame (0xda) for a read or write."""
-        self.dev.write(b"\xda")
-        self.check(self.dev.read(1), b"\xda")
-        self.dev.write(p32_be(direction))
-        self.check_int(self.dev.read(4), direction)
-        self.dev.write(p32_be(offset))
-        self.check_int(self.dev.read(4), offset)
-        self.dev.write(p32_be(length))
-        self.check_int(self.dev.read(4), length)
-        self.check(self.dev.read(2), b"\x00\x00")
+        """Issue one BROM DA frame (0xda) for a read or write.
 
+        Every reply field is read before any of them is checked, so a
+        rejected frame leaves nothing queued for the next one.
+        """
+        if (direction & 1) and data is None:
+            raise BromError("DA write without data")
+        self.dev.write(b"\xda")
+        echo = self.dev.read(1)
+        self.dev.write(p32_be(direction))
+        direction_echo = self.dev.read(4)
+        self.dev.write(p32_be(offset))
+        offset_echo = self.dev.read(4)
+        self.dev.write(p32_be(length))
+        length_echo = self.dev.read(4)
+        arg = self.dev.read(2)
         if direction & 1:
-            if data is None:
-                raise BromError("DA write without data")
             self.dev.write(data)
             result = None
         else:
             result = self.dev.read(length)
-            if len(result) != length:
-                raise BromError("short DA read: {} of {} bytes".format(
-                    len(result), length
-                ))
+        status = self.dev.read(2) if check_status else None
 
+        self.check(echo, b"\xda")
+        self.check_int(direction_echo, direction)
+        self.check_int(offset_echo, offset)
+        self.check_int(length_echo, length)
+        self.check(arg, b"\x00\x00")
+        if result is not None and len(result) != length:
+            raise BromError("short DA read: {} of {} bytes".format(
+                len(result), length
+            ))
         if check_status:
-            self.check(self.dev.read(2), b"\x00\x00")
+            self.check(status, b"\x00\x00")
         return result
 
     def _da_prime(self):
         # The donor loader warms the DA path before the first pointer rewrite.
-        # Its failure is not fatal: the access below reports the real error.
-        # This one read answers status 0x0003 on the donor BROM while still
-        # returning the word, so it is accepted here and nowhere else.
+        # Each frame is best effort: cmd_da and read32 consume the whole reply
+        # even when they reject it, so nothing stays queued, and the access
+        # below reports the real error.
         try:
             self.cmd_da(0, 0, 1)
-            self.read32(0x10007050, status=(b"\x00\x00", b"\x00\x03"))
+        except (BromError, RuntimeError):
+            pass
+        try:
+            self.read32(0x10007050)
         except (BromError, RuntimeError):
             pass
 

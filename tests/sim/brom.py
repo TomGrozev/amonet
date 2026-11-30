@@ -239,10 +239,17 @@ class SimulatedBrom:
             return False
         count = struct.unpack(">I", raw)[0]
         self._out.extend(raw)
-        self._out.extend(b"\x00\x00")
+        if self._addr == 0x10007050:
+            # The DA warm-up read of this AP register answers 0x0003 in the
+            # arg check and the status while still returning the word, as an
+            # on-device trace showed (0003 / 00000000 / 0003).
+            arg = status = b"\x00\x03"
+        else:
+            arg = status = b"\x00\x00"
+        self._out.extend(arg)
         for offset in range(count):
             self._out.extend(struct.pack(">I", self._register(self._addr + offset * 4)))
-        self._out.extend(b"\x00\x00")
+        self._out.extend(status)
         self._phase = "command"
         return True
 
