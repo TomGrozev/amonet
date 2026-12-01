@@ -16,7 +16,7 @@ from dataclasses import dataclass
 BASIS_PROVEN = "proven"
 BASIS_INFERRED = "inferred"
 # ``donor-proven`` means a capture from another unit of the same model shows
-# the value, but this unit's BROM has not been checked against it.
+# the value, but no capture from an MT8167 BROM has checked it.
 BASIS_DONOR_PROVEN = "donor-proven"
 
 # How the host stages the eMMC payload. ``gcpu`` patches the crypto engine and
@@ -35,6 +35,15 @@ class Address:
     """One address, the basis for it and the evidence behind that basis."""
 
     value: int
+    basis: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class BromVersion:
+    """The GET_HW_SW_VER triple: hw subcode, hw version and sw version."""
+
+    value: "tuple[int, int, int]"
     basis: str
     evidence: str
 
@@ -63,6 +72,7 @@ class DeviceDescriptor:
     usb_vid: int
     usb_pid: int
     hwcode: Address
+    brom_version: BromVersion
     transport: str
     brom_usbdl_ptr: Address
     da_ptr: Address
@@ -137,21 +147,29 @@ LIDAR = DeviceDescriptor(
         BASIS_PROVEN,
         "BROM GET_HW_CODE cmd 0xfd, high half; MT8167 BROM identity capture",
     ),
+    brom_version=BromVersion(
+        (0x8A00, 0xCB00, 0x0001),
+        BASIS_PROVEN,
+        "BROM GET_HW_SW_VER (cmd 0xfc) on the MT8167 dev unit: HW subcode "
+        "0x8a00, HW Ver 0xcb00, SW Ver 0x1 "
+        "(lab-notes/phase-01/brom-printgpt.log:65-67). The donor usbdl and DA "
+        "pointers are only checked against this BROM build",
+    ),
     transport=TRANSPORT_KAMAKIRI,
     brom_usbdl_ptr=Address(
         0xD2E4,
         BASIS_DONOR_PROVEN,
         "BROM usbdl structure pointer used by the Kamakiri v1 DA trick; from "
-        "the 2019 Echo Plus 2nd Gen loader kit, not read from this unit. The "
-        "identify command must confirm the BROM version before any write",
+        "the 2019 Echo Plus 2nd Gen loader kit, not read from an MT8167 BROM. "
+        "The host checks the BROM HW/SW version before staging the payload",
     ),
     da_ptr=Address(
         0xD7AC,
         BASIS_DONOR_PROVEN,
         "BROM DA pointer the Kamakiri v1 control-transfer trick rewrites; from "
-        "the aslater3 cupcake work on an hwcode 0x8167 unit, not read from this "
-        "unit. The identify command must confirm the BROM version before any "
-        "write",
+        "the aslater3 cupcake work on an hwcode 0x8167 unit, not read from an "
+        "MT8167 BROM. The host checks the BROM HW/SW version before staging "
+        "the payload",
     ),
     stage1_addr=Address(
         0x100A00,

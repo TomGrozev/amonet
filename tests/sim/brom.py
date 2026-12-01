@@ -54,9 +54,13 @@ class ProtocolError(ValueError):
 class SimulatedBrom:
     """The device side of the BROM protocol over a partitioned eMMC image."""
 
-    def __init__(self, image, hwcode=0x8167, interrupt_at=None):
+    def __init__(self, image, hwcode=0x8167, hw_sub_code=0x8A00, hw_ver=0xCB00,
+                 sw_ver=0x0001, interrupt_at=None):
         self.image = image
         self.hwcode = hwcode
+        self.hw_sub_code = hw_sub_code
+        self.hw_ver = hw_ver
+        self.sw_ver = sw_ver
         self.interrupt_at = interrupt_at
         self.payload_loaded = False
         self.writes = []
@@ -170,6 +174,12 @@ class SimulatedBrom:
             return False
         cmd = self._in[0]
         del self._in[0]
+        if cmd == 0xFC:
+            self._out.append(cmd)
+            self._out.extend(struct.pack(
+                ">HHHH", self.hw_sub_code, self.hw_ver, self.sw_ver, 0
+            ))
+            return True
         if cmd == 0xFD:
             self._out.append(cmd)
             self._out.extend(struct.pack(">HH", self.hwcode, 0))

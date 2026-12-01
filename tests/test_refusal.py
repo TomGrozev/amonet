@@ -6,7 +6,7 @@ from modules import lidar_brom
 from modules.common import Device
 from tests.helpers import backup_dir, run_cli, write_payload
 from tests.sim.brom import SimulatedBrom
-from tests.sim.emmc import build_image
+from tests.sim.emmc import EmmcImage, build_image
 
 
 class RefusalTest(unittest.TestCase):
@@ -25,6 +25,17 @@ class RefusalTest(unittest.TestCase):
 
         self.assertEqual(code, 2, err)
         self.assertIn("0x8163", err)
+        self.assertFalse(brom.payload_loaded)
+
+    def test_other_brom_version_is_refused_before_payload_load(self):
+        brom = SimulatedBrom(EmmcImage(), sw_ver=0x0002)
+        device = Device(channel=brom)
+
+        with mock.patch.object(lidar_brom, "_open_device", return_value=device):
+            code, out, err = run_cli(["--payload", self.payload, "identity"])
+
+        self.assertEqual(code, 1, err)
+        self.assertIn("GET_HW_SW_VER", err)
         self.assertFalse(brom.payload_loaded)
 
     def test_unknown_area_is_refused(self):

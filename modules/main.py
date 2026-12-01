@@ -229,8 +229,8 @@ def _install(dev):
         if hwcode == 0x8167:
             print(
                 "This is an MT8167 Lidar (hwcode 0x8167). main.py does not "
-                "guard its boot chain; run lidar_chain.py from the Lidar "
-                "Amonet archive instead.",
+                "guard its boot chain; run bootrom-step.sh --lidar from the "
+                "checkout instead.",
                 file=sys.stderr,
             )
             sys.exit(1)

@@ -188,11 +188,25 @@ def _simulated_device(directory):
     return Device(channel=SimulatedBrom(image))
 
 
+def _check_brom_version(device, descriptor):
+    """Refuse a BROM other than the donor build before anything is staged."""
+    expected = descriptor.brom_version.value
+    actual = device.get_hw_sw_ver()
+    if actual != expected:
+        raise BromError(
+            "BROM GET_HW_SW_VER reports hw subcode 0x{:04x}, hw 0x{:04x}, "
+            "sw 0x{:04x}; the donor pointers are only checked for hw subcode "
+            "0x{:04x}, hw 0x{:04x}, sw 0x{:04x}; refusing to stage the "
+            "payload".format(*(actual + expected))
+        )
+
+
 def open_session(device, payload_path, interactive=True):
     """Handshake, gate on the hardware code and stage the payload."""
     device.handshake()
     hwcode = device.get_hw_code()
     descriptor = descriptor_for_hwcode(hwcode)
+    _check_brom_version(device, descriptor)
     _load_payload(device, descriptor, payload_path, interactive)
     return descriptor
 

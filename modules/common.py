@@ -486,6 +486,21 @@ class Device:
 
         return hwcode
 
+    def get_hw_sw_ver(self):
+        """Return ``(hw subcode, hw version, sw version)`` from GET_HW_SW_VER."""
+        if self.dev is None:
+            raise BromError("no BROM channel is open")
+
+        self.dev.write(b"\xfc")
+        if self.dev.read(1) != b"\xfc":
+            raise BromError("GET_HW_SW_VER was not echoed")
+
+        data = self.dev.read(8)
+        if len(data) != 8:
+            raise BromError("GET_HW_SW_VER returned a short reply")
+
+        return struct.unpack(">HHHH", data)[:3]
+
     def read_ext_csd(self):
         """Return the EXT_CSD bytes from payload command 0x1005."""
         self.dev.write(p32_be(0xf00dd00d))
