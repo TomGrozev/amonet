@@ -17,13 +17,14 @@ instead of the MT8163 GCPU patch. The host stops the watchdog, reads the BROM
 usbdl pointer, rewrites the DA pointer through the vendor control-transfer
 trick, writes `stage1.bin` to `0x100A00`, and lets stage1 stage and jump to the
 payload at `0x201000`. The payload itself, its command protocol and the
-`identity`/`read`/`write` safety gates are unchanged.
+`identity`/`read` safety gates are unchanged; the `write` command is refused
+because it cannot reuse the chain writer's backup and restore-drill gates.
 
 The transport uses the usbdl pointer `0xD2E4`, the byte helpers
 `recv`@`0x5E99` and `send`@`0x5EB3`, and the `flush`@`0x7321`; all four were
 read from an MT8167 (hwcode `0x8167`) BROM (`0x40`-`0xD884`). The DA pointer
 `0xD7AC` comes from the aslater3 cupcake work on an hwcode 0x8167 unit. The
-The host reads the BROM hardware code before any write and refuses anything but
+host reads the BROM hardware code before any write and refuses anything but
 `0x8167`. It also reads the BROM HW/SW version with GET_HW_SW_VER and refuses
 any BROM other than the donor build the addresses were taken from: HW subcode
 `0x8a00`, HW version `0xcb00`, SW version `0x1`

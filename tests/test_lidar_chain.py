@@ -1,8 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from modules import lidar_chain
+from modules import gpt, lidar_chain
 from modules.common import KAERU_MAGIC, BromError, Device
 from tests.helpers import backup_dir, write_payload
 from tests.sim.brom import SimulatedBrom
@@ -48,6 +49,40 @@ class LidarChainTest(unittest.TestCase):
             bin_dir=self.bin,
             interactive=False,
         )
+
+    def rewrite_live_gpt(self, name, delta):
+        """Move partition ``name`` by ``delta`` sectors in a CRC-valid GPT."""
+        data = self.image.read(0, 0, 34)
+        quiet = mock.patch.object(gpt, "log", lambda *args, **kwargs: None)
+        with quiet:
+            header, part_list = gpt.parse_gpt(data)
+        part = gpt.get_part_by_name(part_list, name)
+        if part is None:
+            raise AssertionError("reviewed GPT has no {} partition".format(name))
+        part["start"] += delta
+        part["end"] += delta
+        primary, _ = gpt.generate_gpt(header, part_list)
+        self.image.write(0, 1, primary[SECTOR:])
+
+        # The altered GPT must still pass the parser's CRC checks, or the test
+        # would pass for the wrong reason.
+        rewritten = self.image.read(0, 1, 33)
+        with quiet:
+            parts, _, _ = gpt.parse_gpt_compat(rewritten)
+        self.assertEqual(parts[name][0], part["start"])
+
+    def test_altered_but_crc_valid_gpt_is_refused_before_any_write(self):
+        for name in ("expdb", "tee1", "lk_a"):
+            with self.subTest(name=name):
+                self.image = build_image(self.backup)
+                self.brom = SimulatedBrom(self.image)
+                self.rewrite_live_gpt(name, 1)
+
+                with self.assertRaises(BromError) as caught:
+                    self.run_chain()
+
+                self.assertIn("live gpt {}".format(name), str(caught.exception))
+                self.assertEqual(self.brom.writes, [])
 
     def test_writes_are_ordered_and_verified(self):
         self.assertEqual(self.run_chain(), 0)

@@ -276,7 +276,7 @@ class ChannelLifecycleTest(unittest.TestCase):
         modules["serial"] = serial_module
         with mock.patch.dict(sys.modules, modules), \
                 mock.patch.object(common, "port_info", return_value=info):
-            device = Device(port="/dev/ttyACM1")
+            device = Device(port="/dev/ttyACM1", usb_control=True)
             try:
                 self.assertIs(device.udev, second)
                 self.assertEqual(second.claims, [0])
@@ -295,6 +295,90 @@ class ChannelLifecycleTest(unittest.TestCase):
         channel = ScriptedChannel([])
         Device(channel=channel).close()
         self.assertFalse(channel.closed)
+
+
+class TransportSelectionTest(unittest.TestCase):
+    """The Lidar selects pyusb; a generic MT8163 stays on its tty."""
+
+    def test_generic_mt8163_stays_on_tty_with_pyusb_installed(self):
+        usb_device = FakeDevice(ports=(1,))
+        core = FakeCore([[usb_device]])
+        opened = []
+
+        class FakeSerial:
+            def __init__(self, port, baud, timeout=None):
+                opened.append((port, baud))
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        serial_module = types.ModuleType("serial")
+        serial_module.Serial = FakeSerial
+        info = types.SimpleNamespace(pid=0x0003, location="1-1:1.0",
+                                     serial_number=None)
+        modules = fake_usb(core)
+        modules["serial"] = serial_module
+        with mock.patch.dict(sys.modules, modules), \
+                mock.patch.object(common, "port_info", return_value=info):
+            device = Device(port="/dev/ttyACM1")
+            try:
+                self.assertIsInstance(device.dev, FakeSerial)
+                self.assertIs(device.udev, usb_device)
+            finally:
+                device.close()
+
+        self.assertEqual(opened, [("/dev/ttyACM1", common.BAUD)])
+
+    def test_generic_find_device_does_not_poll_the_usb_bus(self):
+        with mock.patch.object(common, "_usb_core", return_value=object()), \
+                mock.patch.object(common, "find_brom") as find_brom, \
+                mock.patch.object(
+                    common, "serial_ports",
+                    side_effect=[set(), RuntimeError("tty wait")],
+                ):
+            with self.assertRaisesRegex(RuntimeError, "tty wait"):
+                Device().find_device()
+
+        find_brom.assert_not_called()
+
+    def test_lidar_channel_does_not_import_pyserial(self):
+        usb_device = FakeDevice(ports=(2,))
+        core = FakeCore([[usb_device]])
+        with mock.patch.dict(sys.modules, {**fake_usb(core), "serial": None}):
+            device = Device(usb_control=True)
+            device.pid = 0x0003
+            device._open_channel(None, udev=usb_device)
+        try:
+            self.assertIsInstance(device.dev, UsbBromChannel)
+        finally:
+            device.close()
+
+        self.assertEqual(usb_device.releases, [0])
+
+    def test_lidar_discovery_does_not_import_pyserial(self):
+        target = object()
+        with mock.patch.dict(sys.modules, {"serial": None}), \
+                mock.patch.object(common, "_usb_core", return_value=object()), \
+                mock.patch.object(
+                    common, "find_brom", return_value=(target, True)
+                ), \
+                mock.patch.object(
+                    Device, "_open_channel", autospec=True
+                ) as open_channel:
+            device = Device(usb_control=True)
+            device.find_device()
+
+        open_channel.assert_called_once_with(device, None, udev=target)
+        self.assertEqual(device.pid, 0x0003)
+
+    def test_lidar_without_pyusb_refuses_before_importing_pyserial(self):
+        with mock.patch.dict(sys.modules, {"serial": None}), \
+                mock.patch.object(common, "_usb_core", return_value=None):
+            device = Device(usb_control=True)
+            device.pid = 0x0003
+            with self.assertRaisesRegex(BromError, "pyusb is required"):
+                device._open_channel(None)
 
 
 class HandshakeChannel:
@@ -342,7 +426,7 @@ class HandshakeRecoveryTest(unittest.TestCase):
                                   return_value=fresh_target), \
                 mock.patch.object(Device, "_open_channel", autospec=True,
                                   side_effect=open_channel):
-            device = Device()
+            device = Device(usb_control=True)
             device.find_device()
             self.assertTrue(device.attached_brom)
             device.handshake()

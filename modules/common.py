@@ -308,16 +308,19 @@ class Device:
     def _open_channel(self, port, udev=None):
         """Open the BROM byte channel for port.
 
-        On Linux the Kamakiri control requests need interface 0 claimed,
-        which cdc_acm holds (EBUSY), so a BROM device is driven over pyusb
-        bulk endpoints instead. AMONET_SERIAL=1 forces the tty path.
-        ``usb_control`` refuses to fall back to a tty when pyusb is absent,
-        because the Kamakiri path cannot issue its control requests there.
+        Only the Lidar (``usb_control``) uses pyusb on Linux: the Kamakiri
+        control requests need interface 0 claimed, which cdc_acm holds
+        (EBUSY), so a BROM device is driven over pyusb bulk endpoints
+        instead. A generic MT8163 stays on its tty, where pyusb being
+        installed must not change the channel. AMONET_SERIAL=1 forces the
+        tty path. ``usb_control`` refuses to fall back to a tty when pyusb
+        is absent, because the Kamakiri path cannot issue its control
+        requests there.
         """
         import os
-        import serial
 
-        if (sys.platform.startswith("linux") and self.pid == 0x0003
+        if (sys.platform.startswith("linux") and self.usb_control
+                and self.pid == 0x0003
                 and not os.environ.get("AMONET_SERIAL")):
             usb = _usb_core()
             if usb is not None:
@@ -338,6 +341,8 @@ class Device:
                     "pyusb is required to drive the Lidar BROM; install "
                     "pyusb or set AMONET_SERIAL=1 to force the tty path"
                 )
+        import serial
+
         self.dev = serial.Serial(port, BAUD, timeout=TIMEOUT)
         self._owns_channel = True
         self._attach_usb(port)
@@ -398,21 +403,23 @@ class Device:
     def find_device(self,preloader=False):
         """Wait for a device and open it.
 
-        On Linux a BROM is noticed on the USB bus, because an existing
-        payload session keeps it enumerated without a new tty. A single
-        already attached BROM is tried once (its handshake decides whether
-        it is stale), otherwise the wait needs a BROM that appeared after it
-        began. AMONET_SERIAL=1 keeps the old tty hotplug wait instead.
+        On Linux a Lidar (``usb_control``) is noticed on the USB bus, because
+        an existing payload session keeps it enumerated without a new tty. A
+        single already attached BROM is tried once (its handshake decides
+        whether it is stale), otherwise the wait needs a BROM that appeared
+        after it began. A generic MT8163 keeps the tty hotplug wait, so pyusb
+        being installed does not change its channel. AMONET_SERIAL=1 keeps
+        the tty wait for a Lidar too.
         """
         import os
-        import serial
 
         if self.dev:
             raise RuntimeError("Device already found")
 
         log("Waiting for preloader" if preloader else "Waiting for device")
 
-        if (not preloader and sys.platform.startswith("linux")
+        if (not preloader and self.usb_control
+                and sys.platform.startswith("linux")
                 and not os.environ.get("AMONET_SERIAL")):
             usb = _usb_core()
             if usb is not None:
