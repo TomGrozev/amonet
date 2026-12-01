@@ -591,7 +591,11 @@ class CliCloseTest(unittest.TestCase):
             with mock.patch.object(lidar_chain, "Device", return_value=device), \
                     mock.patch.object(lidar_chain, "write_chain", chain), \
                     contextlib.redirect_stderr(io.StringIO()):
-                code = lidar_chain.main([])
+                code = lidar_chain.main([
+                    "--preloader", "preloader.img",
+                    "--backup", "backup",
+                    "--drill-report", "drill-report.json",
+                ])
             self.assertEqual(code, expected_code)
             device.close.assert_called_once_with()
 

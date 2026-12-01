@@ -7,9 +7,6 @@ from pathlib import Path
 FORK = Path(__file__).resolve().parents[1]
 PAYLOAD_DIR = FORK / "brom-payload"
 GNU_TOOLCHAIN = shutil.which("arm-none-eabi-gcc")
-CLANG_TOOLCHAIN = all(
-    shutil.which(tool) for tool in ("clang", "ld.lld", "llvm-objcopy", "llvm-nm")
-)
 
 CHECK_LINE = re.compile(
     r"payload end=0x([0-9a-f]+) size=0x([0-9a-f]+) cap=0x([0-9a-f]+)",
@@ -22,8 +19,8 @@ STAGE1_LINE = re.compile(
 
 
 @unittest.skipUnless(
-    GNU_TOOLCHAIN or CLANG_TOOLCHAIN,
-    "neither arm-none-eabi-gcc nor clang+lld is on PATH",
+    GNU_TOOLCHAIN,
+    "arm-none-eabi-gcc is not on PATH",
 )
 class PayloadBuildTest(unittest.TestCase):
 

@@ -101,6 +101,15 @@ def _partition_files(chain_dir):
     return {name: chain_dir / "{}.bin".format(name) for name in names}
 
 
+def backup_area(backup_dir, name):
+    """Return the bytes of one captured area file (``<name>.bin``)."""
+    chain_dir = _chain_dir(resolve_backup_dir(backup_dir))
+    path = chain_dir / "{}.bin".format(name)
+    if not path.is_file():
+        raise FileNotFoundError("backup file not found: {}".format(path))
+    return path.read_bytes()
+
+
 def _find_boot1(backup_dir, chain_dir, boot1_path):
     candidates = []
     if boot1_path is not None:

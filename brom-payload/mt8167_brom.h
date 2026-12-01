@@ -5,8 +5,8 @@
  * unrelated ARM crypto code at those addresses. Its BROM instead exposes byte
  * helpers recv(buf,len)@0x5E99 (returns 0) and send(buf,len)@0x5EB3; the
  * dword/data primitives below wrap them, big-endian on the wire because the
- * host sends every word with p32_be. Proven from this unit's BROM dump
- * 0x40-0xD884 (2026-11-28), ROM table 0xD2E4.
+ * host sends every word with p32_be. Proven from an MT8167 (hwcode 0x8167)
+ * BROM dump 0x40-0xD884, ROM table 0xD2E4.
  *
  * Static inline so both translation units can include this without adding a
  * build source; taking the address in main.c still emits a local copy.

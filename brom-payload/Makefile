@@ -1,19 +1,13 @@
-# The GNU cross toolchain is used when it is on PATH. Otherwise clang, ld.lld
-# and llvm-objcopy build the same sources at the same link addresses. Both the
-# eMMC payload and the Kamakiri first stage use this selection.
+# The payload must be built with the GNU ARM cross toolchain. Only the gcc
+# build produces a payload that runs on the device, so a missing toolchain is
+# an error instead of a silent fallback. `make clean` still works without it.
 CROSS_CC := $(shell command -v arm-none-eabi-gcc 2>/dev/null)
 ifeq ($(CROSS_CC),)
-CC := clang --target=armv7a-none-eabi
-AS := clang --target=armv7a-none-eabi
-LD := clang --target=armv7a-none-eabi -fuse-ld=lld
-OBJCOPY := llvm-objcopy
-NM := llvm-nm
-ASFLAGS := -c
-TARGET_FLAGS := -mthumb -mcpu=cortex-a9 -ffreestanding -mno-unaligned-access
-FREESTANDING_INC := -I./freestanding
-EXTRA_OBJ = $(BUILD_DIR)/runtime.o
-LINK_LIBS :=
-else
+ifneq ($(MAKECMDGOALS),clean)
+$(error arm-none-eabi-gcc is not on PATH; install the GNU ARM cross toolchain and retry)
+endif
+endif
+
 CC := arm-none-eabi-gcc
 AS := arm-none-eabi-as
 LD := arm-none-eabi-gcc
@@ -21,10 +15,7 @@ OBJCOPY := arm-none-eabi-objcopy
 NM := arm-none-eabi-nm
 ASFLAGS :=
 TARGET_FLAGS := -mthumb -mcpu=cortex-a9 -mno-unaligned-access
-FREESTANDING_INC :=
-EXTRA_OBJ :=
 LINK_LIBS := -lgcc
-endif
 
 IDMELIB_DIR := ../idmetool/lib
 
@@ -33,7 +24,7 @@ include soc/$(SOC).mk
 
 CFLAGS := -std=gnu99 -Os -fno-builtin-printf -fno-strict-aliasing -fno-builtin-memcpy -Wall -Wextra
 CFLAGS += $(TARGET_FLAGS)
-CFLAGS += $(FREESTANDING_INC) -I$(IDMELIB_DIR) -DIDMELIB_STANDALONE
+CFLAGS += -I$(IDMELIB_DIR) -DIDMELIB_STANDALONE
 CFLAGS += -DMSDC0_BASE=$(MSDC0_BASE) -DCRYPTO_BASE=$(CRYPTO_BASE)
 CFLAGS += $(SOC_DEFINE)
 LDFLAGS := -T linker.x -nodefaultlibs -nostdlib $(LINK_LIBS)
@@ -47,8 +38,8 @@ PAYLOAD_SRC = main.c $(COMMON_SRC)
 PL_SRC = pl.c $(COMMON_SRC)
 STAGE1_SRC = stage1.c
 
-PAYLOAD_OBJ = $(PAYLOAD_SRC:%.c=$(BUILD_DIR)/payload/%.o) $(ASM_SRC:%.S=$(BUILD_DIR)/payload/%.o) $(BUILD_DIR)/payload/idmelib.o $(EXTRA_OBJ)
-PL_OBJ = $(PL_SRC:%.c=$(BUILD_DIR)/pl/%.o) $(ASM_SRC:%.S=$(BUILD_DIR)/pl/%.o) $(BUILD_DIR)/pl/idmelib.o $(EXTRA_OBJ)
+PAYLOAD_OBJ = $(PAYLOAD_SRC:%.c=$(BUILD_DIR)/payload/%.o) $(ASM_SRC:%.S=$(BUILD_DIR)/payload/%.o) $(BUILD_DIR)/payload/idmelib.o
+PL_OBJ = $(PL_SRC:%.c=$(BUILD_DIR)/pl/%.o) $(ASM_SRC:%.S=$(BUILD_DIR)/pl/%.o) $(BUILD_DIR)/pl/idmelib.o
 # Only the SoC makefiles that define STAGE1_ADDR take the Kamakiri transport.
 ifdef STAGE1_ADDR
 STAGE1_OBJ = $(STAGE1_SRC:%.c=$(BUILD_DIR)/stage1/%.o) $(ASM_SRC:%.S=$(BUILD_DIR)/stage1/%.o)
@@ -124,10 +115,6 @@ $(STAGE1_CHECK): $(BUILD_DIR)/stage1.elf $(BUILD_DIR)/stage1.bin
 -include $(DEP)
 
 $(BUILD_DIR)/payload/%.o: %.c
-	mkdir -p $(@D)
-	$(CC) -MMD -c -o $@ $< $(CFLAGS)
-
-$(BUILD_DIR)/runtime.o: clang-runtime.c
 	mkdir -p $(@D)
 	$(CC) -MMD -c -o $@ $< $(CFLAGS)
 

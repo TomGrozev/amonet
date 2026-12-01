@@ -3,68 +3,6 @@
 set -e
 
 VERSION=2.0.0
-LIDAR_VERSION=1.0.2
-
-# The Lidar archive has its own layout: the BROM flow installs the three images
-# from amonet/bin/ directly, so there is no META-INF, gptfix or fastbrick part.
-# Members are sorted with a fixed mtime and fixed permissions so two builds of
-# the same inputs produce the same bytes.
-build_lidar() {
-  local ZIP_NAME="amonet-lidar-v${LIDAR_VERSION}.zip"
-  local OUT="dist/lidar"
-  local STAGE="${OUT}/full"
-
-  if [ ! -f brom-payload/build/mt8167/payload.bin ] || \
-     [ ! -f brom-payload/build/mt8167/stage1.bin ]; then
-    # The Makefile prefers arm-none-eabi-gcc on PATH and the payload build is
-    # the same one the BROM flow stages. It emits both payload.bin and the
-    # stage1.bin the Kamakiri transport writes to 0x100A00.
-    make -C brom-payload SOC=mt8167
-  fi
-
-  for f in bin/preloader.img bin/lidar-kaeru.bin bin/tee-payload.bin \
-           brom-payload/build/mt8167/payload.bin \
-           brom-payload/build/mt8167/stage1.bin; do
-    if [ ! -f "$f" ]; then
-      echo "error: $f is missing, refusing to build $ZIP_NAME" >&2
-      return 1
-    fi
-  done
-
-  rm -rf "$OUT"
-  mkdir -p "$STAGE/amonet/bin" "$STAGE/amonet/modules" \
-           "$STAGE/amonet/brom-payload/build/mt8167"
-  cp bin/preloader.img bin/lidar-kaeru.bin bin/tee-payload.bin "$STAGE/amonet/bin/"
-  cp modules/*.py "$STAGE/amonet/modules/"
-  cp brom-payload/build/mt8167/payload.bin \
-     brom-payload/build/mt8167/stage1.bin \
-     "$STAGE/amonet/brom-payload/build/mt8167/"
-  cp bootrom-step.sh "$STAGE/amonet/"
-
-  python3 - "$STAGE" "$OUT/$ZIP_NAME" <<'PY'
-import os
-import sys
-import zipfile
-
-root, output = sys.argv[1], sys.argv[2]
-names = []
-for base, _dirs, files in os.walk(root):
-    for name in files:
-        names.append(os.path.relpath(os.path.join(base, name), root))
-names.sort()
-
-with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-    for name in names:
-        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-        info.compress_type = zipfile.ZIP_DEFLATED
-        info.create_system = 3
-        info.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
-        with open(os.path.join(root, name), "rb") as handle:
-            archive.writestr(info, handle.read(), compresslevel=9)
-PY
-
-  echo "  -> ${OUT}/${ZIP_NAME}"
-}
 
 device_desc() {
   case "$1" in
@@ -83,16 +21,6 @@ device_type_id() {
     *) return 1 ;;
   esac
 }
-
-if [ "${1:-}" = "lidar" ]; then
-  if [ $# -ne 1 ]; then
-    echo "error: the lidar archive is built on its own" >&2
-    exit 1
-  fi
-  rm -rf dist
-  build_lidar
-  exit 0
-fi
 
 AVAILABLE=()
 for d in bin/*/; do

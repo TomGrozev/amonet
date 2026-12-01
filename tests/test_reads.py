@@ -4,8 +4,11 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import backup_dir, run_cli, write_payload
+from tests.sim.emmc import build_image
 
-GPT_DIGEST = "7668e74b33f37cc06e73c99c9226d8b7f8f6259f2a7e4678378bf7e40196b682"
+# The tee1 digest is the public stock pin. The GPT carries per-unit disk and
+# partition GUIDs, so its expectation is computed from the supplied backup
+# instead of being kept in the repository.
 TEE1_DIGEST = "aa2b92914cf3dc8dcfebc958b99d752cb98bb20a79bf48570639587c838ad75e"
 
 GPT_BYTES = 90112
@@ -15,13 +18,19 @@ TEE1_OFFSET = 0x400000
 
 class ReadTest(unittest.TestCase):
 
+    @classmethod
+    def setUpClass(cls):
+        cls.backup = backup_dir()
+        gpt = build_image(cls.backup).read(0, 0, GPT_BYTES // 512)
+        cls.gpt_digest = hashlib.sha256(gpt).hexdigest()
+
     def _read(self, *target):
         with tempfile.TemporaryDirectory() as tmp:
             payload = write_payload(tmp)
             return run_cli(
                 [
                     "--simulate",
-                    str(backup_dir()),
+                    str(self.backup),
                     "--payload",
                     payload,
                     "read",
@@ -31,7 +40,7 @@ class ReadTest(unittest.TestCase):
 
     def test_named_areas_match_reviewed_digests(self):
         cases = [
-            ("gpt", GPT_BYTES, GPT_DIGEST),
+            ("gpt", GPT_BYTES, self.gpt_digest),
             ("tee1", TEE1_BYTES, TEE1_DIGEST),
         ]
         for area, size, digest in cases:
@@ -57,7 +66,7 @@ class ReadTest(unittest.TestCase):
             code, out, err = run_cli(
                 [
                     "--simulate",
-                    str(backup_dir()),
+                    str(self.backup),
                     "--payload",
                     payload,
                     "read",
@@ -71,7 +80,7 @@ class ReadTest(unittest.TestCase):
 
         self.assertEqual(code, 0, err)
         self.assertEqual(len(data), GPT_BYTES)
-        self.assertEqual(hashlib.sha256(data).hexdigest(), GPT_DIGEST)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), self.gpt_digest)
 
 
 if __name__ == "__main__":

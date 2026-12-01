@@ -1,3 +1,5 @@
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,12 +9,17 @@ from modules import gpt, lidar_chain
 from modules.common import KAERU_MAGIC, BromError, Device
 from tests.helpers import backup_dir, write_payload
 from tests.sim.brom import SimulatedBrom
-from tests.sim.emmc import build_image
+from tests.sim.emmc import backup_area, build_image
+from modules.device_descriptor import LIDAR
 
 SECTOR = 512
 EXPDB_OFFSET = 0xF00000
 TEE1_OFFSET = 0x400000
 PRELOADER = Path(__file__).resolve().parent.parent / "bin" / "preloader.img"
+BACKUP_SIZES = {
+    name: LIDAR.area(name).length
+    for name in ("gpt", "expdb", "tee1", "boot0")
+}
 
 
 def _pattern(length, seed=19):
@@ -23,6 +30,10 @@ class LidarChainTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if not PRELOADER.is_file():
+            raise unittest.SkipTest(
+                "bin/preloader.img (the 2019 preloader input) is not available"
+            )
         cls.backup = backup_dir()
 
     def setUp(self):
@@ -40,11 +51,59 @@ class LidarChainTest(unittest.TestCase):
         (self.bin / "tee-payload.bin").write_bytes(self.tee)
         self.image = build_image(self.backup)
         self.brom = SimulatedBrom(self.image)
+        self.backup_dir = Path(self.tmp.name) / "backup"
+        self.backup_dir.mkdir()
+        self.manifest = self.write_backup()
+
+    def write_backup(self):
+        """Copy the four captured areas and pin them in an installer manifest."""
+        files = {}
+        for name, size in BACKUP_SIZES.items():
+            data = backup_area(self.backup, name)
+            if len(data) != size:
+                raise AssertionError(
+                    "backup {} is {} bytes, expected {}".format(
+                        name, len(data), size
+                    )
+                )
+            (self.backup_dir / "{}.bin".format(name)).write_bytes(data)
+            files[name] = {
+                "file": "{}.bin".format(name),
+                "size": size,
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        manifest_path = self.backup_dir / lidar_chain.BACKUP_MANIFEST
+        manifest_path.write_text(json.dumps({
+            "schema": lidar_chain.BACKUP_SCHEMA,
+            "device": {
+                "hwcode": "0x8167",
+                "flash_bytes": LIDAR.user_bytes.value,
+                "boot_area_bytes": LIDAR.boot_area_bytes.value,
+            },
+            "files": files,
+        }))
+        self.drill_report = self.backup_dir / "drill-report.json"
+        self.write_drill_report(manifest_path)
+        return manifest_path
+
+    def write_drill_report(self, manifest_path):
+        self.drill_report.write_text(json.dumps({
+            "schema": lidar_chain.DRILL_SCHEMA,
+            "ok": True,
+            "manifest_sha256": hashlib.sha256(
+                manifest_path.read_bytes()
+            ).hexdigest(),
+            "areas": list(lidar_chain.DRILL_AREAS),
+            "boot1": lidar_chain.DRILL_BOOT1,
+        }))
 
     def run_chain(self):
         device = Device(channel=self.brom)
         return lidar_chain.write_chain(
             device,
+            preloader_path=self.bin / "preloader.img",
+            backup_dir=self.backup_dir,
+            drill_report_path=self.drill_report,
             payload_path=self.payload,
             bin_dir=self.bin,
             interactive=False,
@@ -120,6 +179,32 @@ class LidarChainTest(unittest.TestCase):
         self.assertEqual(self.image.read(1, 0, 0x200000 // SECTOR),
                          self.preloader)
 
+    def test_odd_sized_kaeru_and_tee_are_zero_padded(self):
+        kaeru = _pattern(64 * SECTOR - 7, seed=5)
+        tee = _pattern(128 * SECTOR - 3, seed=7)
+        (self.bin / "lidar-kaeru.bin").write_bytes(kaeru)
+        (self.bin / "tee-payload.bin").write_bytes(tee)
+
+        self.assertEqual(self.run_chain(), 0)
+
+        kaeru_sectors = -(-len(kaeru) // SECTOR)
+        tee_sectors = -(-len(tee) // SECTOR)
+        self.assertEqual(
+            self.image.read(0, EXPDB_OFFSET // SECTOR, kaeru_sectors),
+            kaeru + b"\x00" * (kaeru_sectors * SECTOR - len(kaeru)),
+        )
+        self.assertEqual(
+            self.image.read(0, TEE1_OFFSET // SECTOR, tee_sectors),
+            tee + b"\x00" * (tee_sectors * SECTOR - len(tee)),
+        )
+
+    def test_padding_happens_before_the_size_limit(self):
+        # 1023 bytes fit a 1023-byte limit, but its padded 1024 is one byte
+        # over it.
+        with self.assertRaises(BromError) as caught:
+            lidar_chain._pad_image(_pattern(1023), 1023, "lidar-kaeru.bin")
+        self.assertIn("0x400", str(caught.exception))
+
     def test_expdb_holding_kaeru_is_refused_before_any_write(self):
         first = EXPDB_OFFSET // SECTOR
         head = KAERU_MAGIC + b"\x00" * (SECTOR - len(KAERU_MAGIC))
@@ -164,6 +249,87 @@ class LidarChainTest(unittest.TestCase):
             self.run_chain()
 
         self.assertIn("preloader.img", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_missing_backup_manifest_is_refused_before_any_write(self):
+        self.manifest.unlink()
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("backup manifest", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_missing_backup_area_is_refused_before_any_write(self):
+        (self.backup_dir / "expdb.bin").unlink()
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("expdb", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_backup_digest_mismatch_is_refused_before_any_write(self):
+        gpt = bytearray((self.backup_dir / "gpt.bin").read_bytes())
+        gpt[100] ^= 0xFF
+        (self.backup_dir / "gpt.bin").write_bytes(bytes(gpt))
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("does not match the manifest", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_missing_drill_report_is_refused_before_any_write(self):
+        self.drill_report.unlink()
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("restore drill report", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_failed_drill_report_is_refused_before_any_write(self):
+        report = json.loads(self.drill_report.read_text())
+        report["ok"] = False
+        self.drill_report.write_text(json.dumps(report))
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("not a pass", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_drill_report_for_another_manifest_is_refused_before_any_write(self):
+        report = json.loads(self.drill_report.read_text())
+        report["manifest_sha256"] = "0" * 64
+        self.drill_report.write_text(json.dumps(report))
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("different backup manifest", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_unit_boot0_other_than_the_pinned_build_is_refused(self):
+        # Keep the EMMC_BOOT and BRLYT magic so the header check passes, but
+        # change the body the way a different preloader generation would.
+        self.image.write(1, 2, _pattern(SECTOR, seed=9))
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("BOOT0 area 1", str(caught.exception))
+        self.assertEqual(self.brom.writes, [])
+
+    def test_preloader_must_equal_the_unit_boot0(self):
+        # A pinned file is still refused when the unit holds different bytes.
+        self.image.write(1, 0x800, _pattern(SECTOR, seed=11))
+
+        with self.assertRaises(BromError) as caught:
+            self.run_chain()
+
+        self.assertIn("BOOT0 area 1", str(caught.exception))
         self.assertEqual(self.brom.writes, [])
 
 
